@@ -1,0 +1,634 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local SoundService = game:GetService("SoundService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Configuración del Fly, Noclip y Saltos hus hus hus
+local flyActivo = false
+local saltosInfinitosActivos = false
+local velocidadFly = 50
+local PASO_VELOCIDAD = 1 -- Sube y baja de 1 en 1
+local VELOCIDAD_MIN = 1
+local VELOCIDAD_MAX = 250
+local VELOCIDAD_NOCLIP = 90 -- A partir de esta velocidad se traspasan paredes
+
+local potenciaSalto = 65 -- Potencia/velocidad vertical de los saltos infinitos
+local SALTO_MIN = 20
+local SALTO_MAX = 220
+
+-- Pon aquí el Asset ID de Roblox del sonido "hus hus hus" (ej: "rbxassetid://1234567890")
+local SONIDO_SALTOS_ID = ""
+local REPETICIONES_HUS = 3
+local INTERVALO_HUS = 0.14
+
+local bodyVelocity
+local conexiones = {}
+local colisionesGuardadas = {} -- Guarda CanCollide original de cada BasePart
+local noclipActivo = false
+local arrastrandoSlider = false
+local scriptCerrado = false
+local reproduciendoSonido = false
+
+-- Sonido al activar saltos hus hus hus
+local sonidoSaltos = Instance.new("Sound")
+sonidoSaltos.Name = "SaltosHusHusSound"
+sonidoSaltos.Volume = 1
+sonidoSaltos.RollOffMaxDistance = 100
+sonidoSaltos.Parent = SoundService
+
+local function reproducirSonidoHusHus()
+	if scriptCerrado or reproduciendoSonido or SONIDO_SALTOS_ID == "" then return end
+	reproduciendoSonido = true
+	sonidoSaltos.SoundId = SONIDO_SALTOS_ID
+
+	task.spawn(function()
+		for _ = 1, REPETICIONES_HUS do
+			if scriptCerrado then break end
+			sonidoSaltos.TimePosition = 0
+			sonidoSaltos:Play()
+			task.wait(INTERVALO_HUS)
+		end
+		reproduciendoSonido = false
+	end)
+end
+
+local function noclipPermitido()
+	return not scriptCerrado and flyActivo and velocidadFly >= VELOCIDAD_NOCLIP
+end
+
+local function destruirBodyVelocity()
+	if bodyVelocity then
+		bodyVelocity:Destroy()
+		bodyVelocity = nil
+	end
+end
+
+local function crearBodyVelocity(character)
+	destruirBodyVelocity()
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local bv = Instance.new("BodyVelocity")
+	bv.Name = "FlyBodyVelocity"
+	bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+	bv.Velocity = Vector3.zero
+	bv.Parent = root
+	bodyVelocity = bv
+end
+
+local function activarNoclip(character)
+	if not character then return end
+	for _, parte in ipairs(character:GetDescendants()) do
+		if parte:IsA("BasePart") then
+			if colisionesGuardadas[parte] == nil then
+				colisionesGuardadas[parte] = parte.CanCollide
+			end
+			parte.CanCollide = false
+		end
+	end
+	noclipActivo = true
+end
+
+local function restaurarColisiones()
+	for parte, estadoOriginal in pairs(colisionesGuardadas) do
+		if parte and parte.Parent then
+			parte.CanCollide = estadoOriginal
+		end
+	end
+	table.clear(colisionesGuardadas)
+	noclipActivo = false
+end
+
+local function actualizarNoclip()
+	local character = player.Character
+	if noclipPermitido() then
+		if character then
+			activarNoclip(character)
+		end
+	elseif noclipActivo then
+		restaurarColisiones()
+	end
+end
+
+local function setFly(estado)
+	if scriptCerrado then return end
+	flyActivo = estado
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+	if flyActivo then
+		if character then
+			crearBodyVelocity(character)
+		end
+		if humanoid then
+			humanoid.PlatformStand = true
+		end
+	else
+		destruirBodyVelocity()
+		if humanoid then
+			humanoid.PlatformStand = false
+		end
+	end
+
+	actualizarNoclip()
+end
+
+local function setSaltosInfinitos(estado)
+	if scriptCerrado then return end
+	saltosInfinitosActivos = estado
+end
+
+-- Hacer arrastrable (Mouse y Touch)
+local function hacerArrastrable(frame)
+	local arrastrando = false
+	local inicioInput
+	local inicioPos
+
+	table.insert(conexiones, frame.InputBegan:Connect(function(input)
+		if arrastrandoSlider or scriptCerrado then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			arrastrando = true
+			inicioInput = input.Position
+			inicioPos = frame.Position
+		end
+	end))
+
+	table.insert(conexiones, frame.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			arrastrando = false
+		end
+	end))
+
+	table.insert(conexiones, UserInputService.InputChanged:Connect(function(input)
+		if arrastrando and not arrastrandoSlider and not scriptCerrado and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - inicioInput
+			frame.Position = UDim2.new(
+				inicioPos.X.Scale,
+				inicioPos.X.Offset + delta.X,
+				inicioPos.Y.Scale,
+				inicioPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+end
+
+-- Crear GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "FlyLatinoGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 2147483647
+screenGui.Parent = playerGui
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.new(0, 240, 0, 266)
+panel.Position = UDim2.new(0.5, -120, 0.2, 0)
+panel.BackgroundColor3 = Color3.fromRGB(26, 26, 32)
+panel.BorderSizePixel = 0
+panel.Parent = screenGui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+hacerArrastrable(panel)
+
+local titulo = Instance.new("TextLabel")
+titulo.Size = UDim2.new(1, -78, 0, 28)
+titulo.Position = UDim2.new(0, 10, 0, 4)
+titulo.BackgroundTransparency = 1
+titulo.Text = "FLY LATINO"
+titulo.TextColor3 = Color3.new(1, 1, 1)
+titulo.TextXAlignment = Enum.TextXAlignment.Left
+titulo.Font = Enum.Font.GothamBold
+titulo.TextSize = 14
+titulo.Parent = panel
+
+-- Botón "-" (Azul): Minimizar a círculo flotante
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 28, 0, 28)
+minBtn.Position = UDim2.new(1, -68, 0, 5)
+minBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 255)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 18
+minBtn.Parent = panel
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+
+-- Botón "X" (Rojo): Cerrar completamente con confirmación
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 28, 0, 28)
+closeBtn.Position = UDim2.new(1, -35, 0, 5)
+closeBtn.BackgroundColor3 = Color3.fromRGB(220, 55, 55)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 15
+closeBtn.Parent = panel
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+
+local estadoNoclipLabel = Instance.new("TextLabel")
+estadoNoclipLabel.Size = UDim2.new(1, -16, 0, 20)
+estadoNoclipLabel.Position = UDim2.new(0, 8, 0, 34)
+estadoNoclipLabel.BackgroundTransparency = 1
+estadoNoclipLabel.Text = ""
+estadoNoclipLabel.Font = Enum.Font.GothamSemibold
+estadoNoclipLabel.TextSize = 12
+estadoNoclipLabel.Parent = panel
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -20, 0, 36)
+toggleBtn.Position = UDim2.new(0, 10, 0, 58)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+toggleBtn.Text = "vuela vuelaa: OFF"
+toggleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 14
+toggleBtn.Parent = panel
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+local saltosBtn = Instance.new("TextButton")
+saltosBtn.Size = UDim2.new(1, -20, 0, 36)
+saltosBtn.Position = UDim2.new(0, 10, 0, 100)
+saltosBtn.BackgroundColor3 = Color3.fromRGB(70, 70, 92)
+saltosBtn.Text = "saltos hus hus hus: OFF"
+saltosBtn.TextColor3 = Color3.new(1, 1, 1)
+saltosBtn.Font = Enum.Font.GothamBold
+saltosBtn.TextSize = 14
+saltosBtn.Parent = panel
+Instance.new("UICorner", saltosBtn).CornerRadius = UDim.new(0, 8)
+
+-- Barra para configurar la velocidad/potencia de los saltos infinitos
+local saltoSliderFrame = Instance.new("Frame")
+saltoSliderFrame.Size = UDim2.new(1, -20, 0, 44)
+saltoSliderFrame.Position = UDim2.new(0, 10, 0, 142)
+saltoSliderFrame.BackgroundColor3 = Color3.fromRGB(36, 36, 46)
+saltoSliderFrame.BorderSizePixel = 0
+saltoSliderFrame.Parent = panel
+Instance.new("UICorner", saltoSliderFrame).CornerRadius = UDim.new(0, 8)
+
+local saltoLabel = Instance.new("TextLabel")
+saltoLabel.Size = UDim2.new(1, -12, 0, 18)
+saltoLabel.Position = UDim2.new(0, 6, 0, 2)
+saltoLabel.BackgroundTransparency = 1
+saltoLabel.Text = ""
+saltoLabel.TextColor3 = Color3.new(1, 1, 1)
+saltoLabel.Font = Enum.Font.GothamSemibold
+saltoLabel.TextSize = 12
+saltoLabel.Parent = saltoSliderFrame
+
+local barraFondo = Instance.new("Frame")
+barraFondo.Size = UDim2.new(1, -16, 0, 12)
+barraFondo.Position = UDim2.new(0, 8, 0, 24)
+barraFondo.BackgroundColor3 = Color3.fromRGB(60, 60, 78)
+barraFondo.BorderSizePixel = 0
+barraFondo.Parent = saltoSliderFrame
+Instance.new("UICorner", barraFondo).CornerRadius = UDim.new(1, 0)
+
+local barraRelleno = Instance.new("Frame")
+barraRelleno.Size = UDim2.new(0.25, 0, 1, 0)
+barraRelleno.BackgroundColor3 = Color3.fromRGB(45, 135, 215)
+barraRelleno.BorderSizePixel = 0
+barraRelleno.Parent = barraFondo
+Instance.new("UICorner", barraRelleno).CornerRadius = UDim.new(1, 0)
+
+local perilla = Instance.new("TextButton")
+perilla.Size = UDim2.new(0, 18, 0, 18)
+perilla.AnchorPoint = Vector2.new(0.5, 0.5)
+perilla.Position = UDim2.new(0.25, 0, 0.5, 0)
+perilla.BackgroundColor3 = Color3.new(1, 1, 1)
+perilla.Text = ""
+perilla.Parent = barraFondo
+Instance.new("UICorner", perilla).CornerRadius = UDim.new(1, 0)
+
+-- Controles de velocidad del Fly
+local menosBtn = Instance.new("TextButton")
+menosBtn.Size = UDim2.new(0, 54, 0, 38)
+menosBtn.Position = UDim2.new(0, 10, 0, 198)
+menosBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 70)
+menosBtn.Text = "-"
+menosBtn.TextColor3 = Color3.new(1, 1, 1)
+menosBtn.Font = Enum.Font.GothamBold
+menosBtn.TextSize = 20
+menosBtn.Parent = panel
+Instance.new("UICorner", menosBtn).CornerRadius = UDim.new(0, 8)
+
+local velLabel = Instance.new("TextLabel")
+velLabel.Size = UDim2.new(1, -138, 0, 38)
+velLabel.Position = UDim2.new(0, 69, 0, 198)
+velLabel.BackgroundColor3 = Color3.fromRGB(38, 38, 48)
+velLabel.Text = ""
+velLabel.TextColor3 = Color3.new(1, 1, 1)
+velLabel.Font = Enum.Font.GothamBold
+velLabel.TextSize = 15
+velLabel.Parent = panel
+Instance.new("UICorner", velLabel).CornerRadius = UDim.new(0, 8)
+
+local masBtn = Instance.new("TextButton")
+masBtn.Size = UDim2.new(0, 54, 0, 38)
+masBtn.Position = UDim2.new(1, -64, 0, 198)
+masBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 70)
+masBtn.Text = "+"
+masBtn.TextColor3 = Color3.new(1, 1, 1)
+masBtn.Font = Enum.Font.GothamBold
+masBtn.TextSize = 20
+masBtn.Parent = panel
+Instance.new("UICorner", masBtn).CornerRadius = UDim.new(0, 8)
+
+-- Círculo flotante al minimizar con "-"
+local floatBtn = Instance.new("TextButton")
+floatBtn.Name = "FloatingCircle"
+floatBtn.Size = UDim2.new(0, 52, 0, 52)
+floatBtn.Position = UDim2.new(0.1, 0, 0.5, -26)
+floatBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 255)
+floatBtn.Text = "GUI"
+floatBtn.TextColor3 = Color3.new(1, 1, 1)
+floatBtn.Font = Enum.Font.GothamBold
+floatBtn.TextSize = 13
+floatBtn.Visible = false
+floatBtn.Parent = screenGui
+Instance.new("UICorner", floatBtn).CornerRadius = UDim.new(1, 0)
+hacerArrastrable(floatBtn)
+
+-- Modal de confirmación al pulsar "X"
+local confirmFrame = Instance.new("Frame")
+confirmFrame.Size = UDim2.new(0, 260, 0, 125)
+confirmFrame.Position = UDim2.new(0.5, -130, 0.5, -62)
+confirmFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+confirmFrame.BorderSizePixel = 0
+confirmFrame.Visible = false
+confirmFrame.ZIndex = 10
+confirmFrame.Parent = screenGui
+Instance.new("UICorner", confirmFrame).CornerRadius = UDim.new(0, 10)
+
+local confirmStroke = Instance.new("UIStroke")
+confirmStroke.Color = Color3.fromRGB(220, 55, 55)
+confirmStroke.Thickness = 1.5
+confirmStroke.Parent = confirmFrame
+
+local confirmText = Instance.new("TextLabel")
+confirmText.Size = UDim2.new(1, -20, 0, 58)
+confirmText.Position = UDim2.new(0, 10, 0, 10)
+confirmText.BackgroundTransparency = 1
+confirmText.Text = "papoi seguro que quieres cerrar el script?? :("
+confirmText.TextColor3 = Color3.new(1, 1, 1)
+confirmText.TextWrapped = true
+confirmText.Font = Enum.Font.GothamBold
+confirmText.TextSize = 14
+confirmText.ZIndex = 11
+confirmText.Parent = confirmFrame
+
+local siBtn = Instance.new("TextButton")
+siBtn.Size = UDim2.new(0.44, 0, 0, 34)
+siBtn.Position = UDim2.new(0.04, 0, 1, -44)
+siBtn.BackgroundColor3 = Color3.fromRGB(220, 55, 55)
+siBtn.Text = "Sí"
+siBtn.TextColor3 = Color3.new(1, 1, 1)
+siBtn.Font = Enum.Font.GothamBold
+siBtn.TextSize = 14
+siBtn.ZIndex = 11
+siBtn.Parent = confirmFrame
+Instance.new("UICorner", siBtn).CornerRadius = UDim.new(0, 8)
+
+local noBtn = Instance.new("TextButton")
+noBtn.Size = UDim2.new(0.44, 0, 0, 34)
+noBtn.Position = UDim2.new(0.52, 0, 1, -44)
+noBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 78)
+noBtn.Text = "No"
+noBtn.TextColor3 = Color3.new(1, 1, 1)
+noBtn.Font = Enum.Font.GothamBold
+noBtn.TextSize = 14
+noBtn.ZIndex = 11
+noBtn.Parent = confirmFrame
+Instance.new("UICorner", noBtn).CornerRadius = UDim.new(0, 8)
+
+local function actualizarSliderSalto()
+	local ratio = math.clamp((potenciaSalto - SALTO_MIN) / (SALTO_MAX - SALTO_MIN), 0, 1)
+	barraRelleno.Size = UDim2.new(ratio, 0, 1, 0)
+	perilla.Position = UDim2.new(ratio, 0, 0.5, 0)
+	saltoLabel.Text = "Vel. salto: " .. tostring(potenciaSalto)
+end
+
+local function actualizarHUD()
+	if scriptCerrado then return end
+	velLabel.Text = "Vel: " .. tostring(velocidadFly)
+	actualizarSliderSalto()
+
+	if flyActivo then
+		toggleBtn.Text = "vuela vuelaa: ON"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 175, 95)
+	else
+		toggleBtn.Text = "vuela vuelaa: OFF"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+	end
+
+	if saltosInfinitosActivos then
+		saltosBtn.Text = "saltos hus hus hus: ON"
+		saltosBtn.BackgroundColor3 = Color3.fromRGB(45, 135, 215)
+	else
+		saltosBtn.Text = "saltos hus hus hus: OFF"
+		saltosBtn.BackgroundColor3 = Color3.fromRGB(70, 70, 92)
+	end
+
+	if noclipPermitido() then
+		estadoNoclipLabel.Text = "Noclip: ON (Vel >= 90)"
+		estadoNoclipLabel.TextColor3 = Color3.fromRGB(80, 220, 130)
+	else
+		estadoNoclipLabel.Text = "Noclip: OFF (Requiere 90+)"
+		estadoNoclipLabel.TextColor3 = Color3.fromRGB(220, 140, 80)
+	end
+end
+
+local function setPotenciaDesdeX(posX)
+	local inicio = barraFondo.AbsolutePosition.X
+	local ancho = math.max(barraFondo.AbsoluteSize.X, 1)
+	local ratio = math.clamp((posX - inicio) / ancho, 0, 1)
+	potenciaSalto = math.round(SALTO_MIN + ratio * (SALTO_MAX - SALTO_MIN))
+	actualizarSliderSalto()
+end
+
+local function cambiarVelocidad(delta)
+	velocidadFly = math.clamp(velocidadFly + delta, VELOCIDAD_MIN, VELOCIDAD_MAX)
+	actualizarNoclip()
+	actualizarHUD()
+end
+
+local function cerrarScriptCompletamente()
+	scriptCerrado = true
+	flyActivo = false
+	saltosInfinitosActivos = false
+	destruirBodyVelocity()
+	restaurarColisiones()
+
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.PlatformStand = false
+	end
+
+	for _, conn in ipairs(conexiones) do
+		if conn.Connected then
+			conn:Disconnect()
+		end
+	end
+	table.clear(conexiones)
+
+	if sonidoSaltos then
+		sonidoSaltos:Destroy()
+	end
+
+	if screenGui then
+		screenGui:Destroy()
+	end
+end
+
+actualizarHUD()
+
+-- Interacción con la barra deslizable
+local function iniciarSlider(input)
+	if scriptCerrado then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		arrastrandoSlider = true
+		setPotenciaDesdeX(input.Position.X)
+	end
+end
+
+table.insert(conexiones, barraFondo.InputBegan:Connect(iniciarSlider))
+table.insert(conexiones, perilla.InputBegan:Connect(iniciarSlider))
+
+table.insert(conexiones, UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		arrastrandoSlider = false
+	end
+end))
+
+table.insert(conexiones, UserInputService.InputChanged:Connect(function(input)
+	if arrastrandoSlider and not scriptCerrado and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		setPotenciaDesdeX(input.Position.X)
+	end
+end))
+
+-- Eventos de botones
+table.insert(conexiones, minBtn.MouseButton1Click:Connect(function()
+	panel.Visible = false
+	confirmFrame.Visible = false
+	floatBtn.Visible = true
+end))
+
+table.insert(conexiones, floatBtn.MouseButton1Click:Connect(function()
+	floatBtn.Visible = false
+	panel.Visible = true
+end))
+
+table.insert(conexiones, closeBtn.MouseButton1Click:Connect(function()
+	confirmFrame.Visible = true
+end))
+
+table.insert(conexiones, noBtn.MouseButton1Click:Connect(function()
+	confirmFrame.Visible = false
+end))
+
+table.insert(conexiones, siBtn.MouseButton1Click:Connect(function()
+	cerrarScriptCompletamente()
+end))
+
+table.insert(conexiones, toggleBtn.MouseButton1Click:Connect(function()
+	if flyActivo then
+		setFly(false)
+		setSaltosInfinitos(false)
+	else
+		setSaltosInfinitos(false)
+		setFly(true)
+	end
+	actualizarHUD()
+end))
+
+table.insert(conexiones, saltosBtn.MouseButton1Click:Connect(function()
+	setFly(false)
+	setSaltosInfinitos(true)
+	actualizarHUD()
+	reproducirSonidoHusHus()
+end))
+
+table.insert(conexiones, masBtn.MouseButton1Click:Connect(function()
+	cambiarVelocidad(PASO_VELOCIDAD)
+end))
+
+table.insert(conexiones, menosBtn.MouseButton1Click:Connect(function()
+	cambiarVelocidad(-PASO_VELOCIDAD)
+end))
+
+-- Saltos infinitos con velocidad/impulso configurable desde la barra
+table.insert(conexiones, UserInputService.JumpRequest:Connect(function()
+	if scriptCerrado or not saltosInfinitosActivos or flyActivo then return end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if humanoid and root and humanoid.Health > 0 then
+		humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+		local velActual = root.AssemblyLinearVelocity
+		root.AssemblyLinearVelocity = Vector3.new(velActual.X, potenciaSalto, velActual.Z)
+	end
+end))
+
+-- Mantener noclip activo solo si flyActivo y velocidadFly >= 90
+table.insert(conexiones, RunService.Stepped:Connect(function()
+	if not noclipPermitido() then
+		if noclipActivo then
+			restaurarColisiones()
+		end
+		return
+	end
+
+	local character = player.Character
+	if not character then return end
+
+	for _, parte in ipairs(character:GetDescendants()) do
+		if parte:IsA("BasePart") then
+			if colisionesGuardadas[parte] == nil then
+				colisionesGuardadas[parte] = parte.CanCollide
+			end
+			parte.CanCollide = false
+		end
+	end
+	noclipActivo = true
+end))
+
+-- Bucle de vuelo
+table.insert(conexiones, RunService.RenderStepped:Connect(function()
+	if scriptCerrado or not flyActivo then return end
+
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local camera = workspace.CurrentCamera
+
+	if not humanoid or not root or not camera then return end
+	if not bodyVelocity or not bodyVelocity.Parent then
+		crearBodyVelocity(character)
+	end
+
+	local dir = Vector3.zero
+	if humanoid.MoveDirection.Magnitude > 0 then
+		dir = camera.CFrame.LookVector * velocidadFly
+	end
+
+	if bodyVelocity then
+		bodyVelocity.Velocity = dir
+	end
+end))
+
+-- Limpiar y reaplicar al reaparecer
+table.insert(conexiones, player.CharacterAdded:Connect(function(character)
+	if scriptCerrado then return end
+	table.clear(colisionesGuardadas)
+	noclipActivo = false
+	character:WaitForChild("HumanoidRootPart")
+	if flyActivo then
+		task.wait(0.1)
+		setFly(true)
+	else
+		destruirBodyVelocity()
+	end
+	actualizarHUD()
+end))
